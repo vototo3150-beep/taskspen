@@ -1,0 +1,60 @@
+name: Build Tasks APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      buildType:
+        description: "Build type"
+        type: choice
+        default: debug
+        options:
+          - debug
+          - release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # リポジトリ直下の tasks-annotation.patch を自動適用
+      - name: Apply picture-annotation patch
+        run: |
+          if [ -f tasks-annotation.patch ]; then
+            git apply --3way tasks-annotation.patch && echo "patch applied"
+          else
+            echo "no patch file, building as-is"
+          fi
+
+      # debug ビルド: Secrets 不要・そのまま実行できる
+      - name: Build APK (debug)
+        if: inputs.buildType == 'debug'
+        run: ./gradlew :app:assembleGenericDebug --no-daemon
+
+      # release ビルドは Secrets にキーストア登録が必要（最初は debug でOK）
+      - name: Decode release keystore
+        if: inputs.buildType == 'release'
+        env:
+          KEY_STORE_B64: ${{ secrets.KEY_STORE_B64 }}
+        run: echo "$KEY_STORE_B64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
+
+      - name: Build APK (release)
+        if: inputs.buildType == 'release'
+        env:
+          ORG_GRADLE_PROJECT_tasksStoreFile: ${{ runner.temp }}/keystore.jks
+          ORG_GRADLE_PROJECT_tasksKeyAlias: ${{ secrets.KEY_ALIAS }}
+          ORG_GRADLE_PROJECT_tasksStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_tasksKeyPassword: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleGenericRelease --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: tasks-${{ inputs.buildType }}-apk
+          path: app/build/outputs/apk/generic/${{ inputs.buildType }}/*.apk
