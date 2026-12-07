@@ -1,0 +1,470 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 7f2be0d..0074121 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -238,6 +238,10 @@
+       android:name=".activities.CameraActivity"
+       android:theme="@style/TranslucentDialog"/>
+ 
++    <activity
++      android:name=".activities.ImageAnnotationActivity"
++      android:theme="@style/Tasks"/>
++
+     <activity
+         android:name=".activities.UriHandler"
+         android:exported="true">
+diff --git a/app/src/main/java/org/tasks/activities/CameraActivity.kt b/app/src/main/java/org/tasks/activities/CameraActivity.kt
+index 6f70fe0..8040597 100644
+--- a/app/src/main/java/org/tasks/activities/CameraActivity.kt
++++ b/app/src/main/java/org/tasks/activities/CameraActivity.kt
+@@ -59,6 +59,16 @@ class CameraActivity : AppCompatActivity() {
+ 
+     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+         if (requestCode == REQUEST_CODE_CAMERA) {
++            if (resultCode == Activity.RESULT_OK) {
++                // Hand the captured picture to the annotation screen so the
++                // user can draw on it before it becomes an attachment.
++                val intent = Intent(this, ImageAnnotationActivity::class.java)
++                intent.setData(uri)
++                startActivityForResult(intent, REQUEST_CODE_ANNOTATE)
++            } else {
++                finish()
++            }
++        } else if (requestCode == REQUEST_CODE_ANNOTATE) {
+             if (resultCode == Activity.RESULT_OK) {
+                 val intent = Intent()
+                 intent.setData(uri)
+@@ -78,6 +88,7 @@ class CameraActivity : AppCompatActivity() {
+ 
+     companion object {
+         private const val REQUEST_CODE_CAMERA = 75
++        private const val REQUEST_CODE_ANNOTATE = 76
+         private const val EXTRA_URI = "extra_output"
+     }
+ }
+diff --git a/app/src/main/res/values-ja/strings.xml b/app/src/main/res/values-ja/strings.xml
+index e4e44e2..dae0a1b 100644
+--- a/app/src/main/res/values-ja/strings.xml
++++ b/app/src/main/res/values-ja/strings.xml
+@@ -167,6 +167,9 @@
+     <string name="filter_settings">フィルター設定</string>
+     <string name="add_attachment">添付ファイルを追加</string>
+     <string name="take_a_picture">写真を撮影</string>
++    <string name="annotate_picture">写真に書き込む</string>
++    <string name="annotation_undo">元に戻す</string>
++    <string name="annotation_load_failed">画像を読み込めませんでした</string>
+     <string name="pick_from_gallery">ギャラリーから選択</string>
+     <string name="pick_from_storage">ストレージから選択</string>
+     <string name="name_cannot_be_empty">名前を入力してください</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 4f21fbf..73ed9a9 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -209,6 +209,9 @@ File %1$s contained %2$s.\n\n
+   <string name="no_app_found">No app could handle this request</string>
+   <string name="add_attachment">Add attachment</string>
+   <string name="take_a_picture">Take a picture</string>
++  <string name="annotate_picture">Draw on picture</string>
++  <string name="annotation_undo">Undo</string>
++  <string name="annotation_load_failed">Could not load the picture</string>
+   <string name="pick_from_gallery">Pick from gallery</string>
+   <string name="pick_from_storage">Pick from storage</string>
+   <string name="name_cannot_be_empty">Name cannot be empty</string>
+diff --git /dev/null b/app/src/main/java/org/tasks/activities/ImageAnnotationActivity.kt
+new file mode 100644
+index 0000000..fab5a20
+--- /dev/null
++++ b/app/src/main/java/org/tasks/activities/ImageAnnotationActivity.kt
+@@ -0,0 +1,392 @@
++package org.tasks.activities
++
++import android.content.Intent
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.net.Uri
++import android.os.Bundle
++import androidx.activity.ComponentActivity
++import androidx.activity.compose.BackHandler
++import androidx.activity.compose.setContent
++import androidx.compose.foundation.Canvas
++import androidx.compose.foundation.Image
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.gestures.detectDragGestures
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.automirrored.filled.ArrowBack
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Scaffold
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.material3.TopAppBar
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateListOf
++import androidx.compose.runtime.mutableFloatStateOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.Path
++import androidx.compose.ui.graphics.StrokeCap
++import androidx.compose.ui.graphics.StrokeJoin
++import androidx.compose.ui.graphics.asImageBitmap
++import androidx.compose.ui.graphics.drawscope.DrawScope
++import androidx.compose.ui.graphics.drawscope.Stroke
++import androidx.compose.ui.graphics.toArgb
++import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.layout.onSizeChanged
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.unit.IntSize
++import androidx.compose.ui.unit.dp
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++import org.tasks.R
++import org.tasks.themes.TasksTheme
++import timber.log.Timber
++import kotlin.math.max
++import kotlin.math.min
++
++/**
++ * Lets the user draw on a captured picture with a finger or stylus.
++ *
++ * Receives the picture [EXTRA_URI], displays it, collects pen strokes,
++ * and flattens them back into the same file when the user saves.
++ * The result is always RESULT_OK for that same URI, so callers that
++ * already handle [CameraActivity] results need no changes.
++ */
++class ImageAnnotationActivity : ComponentActivity() {
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        val uri = intent.getParcelableExtra<Uri>(EXTRA_URI)
++        if (uri == null) {
++            finish()
++            return
++        }
++        setContent {
++            TasksTheme {
++                AnnotationScreen(
++                    uri = uri,
++                    onSaved = {
++                        setResult(RESULT_OK, Intent().setData(uri))
++                        finish()
++                    },
++                    onCancelled = { finish() },
++                )
++            }
++        }
++    }
++
++    companion object {
++        const val EXTRA_URI = "extra_uri"
++    }
++}
++
++private data class Stroke(
++    val color: Int,
++    val width: Float,
++    val points: List<Offset>,
++)
++
++private val penColors =
++    listOf(
++        Color.Black,
++        Color(0xFFE53935), // red
++        Color(0xFF1E88E5), // blue
++        Color(0xFF43A047), // green
++        Color(0xFFFDD835), // yellow
++    )
++private val penWidths = listOf(4f, 10f, 22f)
++
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++private fun AnnotationScreen(
++    uri: Uri,
++    onSaved: () -> Unit,
++    onCancelled: () -> Unit,
++) {
++    val context = LocalContext.current
++    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
++    var loadFailed by remember { mutableStateOf(false) }
++    var containerSize by remember { mutableStateOf(IntSize.Zero) }
++    val strokes = remember { mutableStateListOf<Stroke>() }
++    val currentPoints = remember { mutableStateListOf<Offset>() }
++    var penColor by remember { mutableStateOf(penColors.first()) }
++    var penWidth by remember { mutableFloatStateOf(penWidths[1]) }
++
++    LaunchedEffect(uri) {
++        bitmap = withContext(Dispatchers.IO) {
++            try {
++                decodeSampled(context.contentResolver.openInputStream(uri)?.use {
++                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options())
++                })
++            } catch (e: Exception) {
++                Timber.e(e, "Failed to decode image for annotation")
++                null
++            }
++        }
++        loadFailed = bitmap == null
++    }
++
++    BackHandler(onBack = onCancelled)
++
++    Scaffold(
++        topBar = {
++            TopAppBar(
++                title = { Text(stringResource(R.string.annotate_picture)) },
++                navigationIcon = {
++                    IconButton(onClick = onCancelled) {
++                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cancel))
++                    }
++                },
++                actions = {
++                    TextButton(
++                        onClick = { strokes.removeLastOrNull() },
++                        enabled = strokes.isNotEmpty(),
++                    ) {
++                        Text(stringResource(R.string.annotation_undo))
++                    }
++                    TextButton(
++                        onClick = {
++                            val bmp = bitmap ?: return@TextButton
++                            val ok = writeToUri(uri, bmp, strokes)
++                            if (ok) onSaved()
++                        },
++                        enabled = bitmap != null,
++                    ) {
++                        Text(stringResource(R.string.save))
++                    }
++                },
++            )
++        },
++        bottomBar = {
++            Column(
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .padding(8.dp),
++                horizontalAlignment = Alignment.CenterHorizontally,
++            ) {
++                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
++                    penColors.forEach { color ->
++                        Box(
++                            modifier = Modifier
++                                .size(32.dp)
++                                .background(color, CircleShape)
++                                .border(
++                                    width = if (penColor == color) 3.dp else 1.dp,
++                                    color = if (penColor == color)
++                                        MaterialTheme.colorScheme.primary
++                                    else
++                                        MaterialTheme.colorScheme.outline,
++                                    shape = CircleShape,
++                                )
++                                .clickable { penColor = color },
++                        )
++                    }
++                }
++                Row(
++                    modifier = Modifier
++                        .fillMaxWidth()
++                        .padding(top = 8.dp),
++                    horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
++                    verticalAlignment = Alignment.CenterVertically,
++                ) {
++                    penWidths.forEach { width ->
++                        Box(
++                            modifier = Modifier
++                                .size(40.dp)
++                                .border(
++                                    width = 1.dp,
++                                    color = if (penWidth == width)
++                                        MaterialTheme.colorScheme.primary
++                                    else
++                                        MaterialTheme.colorScheme.outline,
++                                    shape = CircleShape,
++                                )
++                                .clickable { penWidth = width },
++                            contentAlignment = Alignment.Center,
++                        ) {
++                            Canvas(modifier = Modifier.size(32.dp)) {
++                                drawCircle(Color.Black, radius = width / 2 + 2)
++                            }
++                        }
++                    }
++                }
++            }
++        },
++    ) { padding ->
++        val bmp = bitmap
++        if (loadFailed) {
++            Box(
++                modifier = Modifier
++                    .fillMaxSize()
++                    .padding(padding),
++                contentAlignment = Alignment.Center,
++            ) {
++                Text(stringResource(R.string.annotation_load_failed))
++            }
++        } else if (bmp != null) {
++            Box(
++                modifier = Modifier
++                    .fillMaxSize()
++                    .padding(padding)
++                    .onSizeChanged { containerSize = it },
++                contentAlignment = Alignment.Center,
++            ) {
++                Image(
++                    bitmap = bmp.asImageBitmap(),
++                    contentDescription = null,
++                    contentScale = ContentScale.Fit,
++                    modifier = Modifier.fillMaxSize(),
++                )
++                Canvas(
++                    modifier = Modifier
++                        .fillMaxSize()
++                        .pointerInput(bmp) {
++                            detectDragGestures(
++                                onDragStart = { offset ->
++                                    currentPoints.add(offset.toBitmapSpace(containerSize, bmp))
++                                },
++                                onDrag = { change, _ ->
++                                    change.consume()
++                                    currentPoints.add(change.position.toBitmapSpace(containerSize, bmp))
++                                },
++                                onDragEnd = {
++                                    if (currentPoints.isNotEmpty()) {
++                                        strokes.add(Stroke(penColor.toArgb(), penWidth, currentPoints.toList()))
++                                    }
++                                    currentPoints.clear()
++                                },
++                                onDragCancel = { currentPoints.clear() },
++                            )
++                        },
++                ) {
++                    for (stroke in strokes) {
++                        drawPenStroke(stroke)
++                    }
++                    drawPenStroke(Stroke(penColor.toArgb(), penWidth, currentPoints.toList()))
++                }
++            }
++        }
++    }
++}
++
++private fun Offset.toBitmapSpace(container: IntSize, bitmap: Bitmap): Offset {
++    if (container.width == 0 || container.height == 0) return Offset.Zero
++    val scale = min(
++        container.width.toFloat() / bitmap.width,
++        container.height.toFloat() / bitmap.height,
++    )
++    val dx = (container.width - bitmap.width * scale) / 2f
++    val dy = (container.height - bitmap.height * scale) / 2f
++    return Offset(
++        ((x - dx) / scale).coerceIn(0f, bitmap.width.toFloat()),
++        ((y - dy) / scale).coerceIn(0f, bitmap.height.toFloat()),
++    )
++}
++
++private fun DrawScope.drawPenStroke(stroke: Stroke) {
++    if (stroke.points.isEmpty()) return
++    if (stroke.points.size == 1) {
++        drawCircle(
++            color = Color(stroke.color),
++            radius = stroke.width / 2,
++            center = stroke.points.first(),
++        )
++        return
++    }
++    val path = Path().apply {
++        moveTo(stroke.points.first().x, stroke.points.first().y)
++        for (i in 1 until stroke.points.size) {
++            lineTo(stroke.points[i].x, stroke.points[i].y)
++        }
++    }
++    drawPath(
++        path = path,
++        color = Color(stroke.color),
++        style = Stroke(
++            width = stroke.width,
++            cap = StrokeCap.Round,
++            join = StrokeJoin.Round,
++        ),
++    )
++}
++
++private fun decodeSampled(bmp: Bitmap?): Bitmap? {
++    bmp ?: return null
++    val maxDim = max(bmp.width, bmp.height)
++    val target = 2048
++    if (maxDim <= target) return bmp
++    val ratio = maxDim.toFloat() / target
++    val scaled = Bitmap.createScaledBitmap(
++        bmp,
++        (bmp.width / ratio).toInt().coerceAtLeast(1),
++        (bmp.height / ratio).toInt().coerceAtLeast(1),
++        true,
++    )
++    return if (scaled != bmp) {
++        bmp.recycle()
++        scaled
++    } else {
++        scaled
++    }
++}
++
++private fun writeToUri(uri: Uri, bitmap: Bitmap, strokes: List<Stroke>): Boolean =
++    try {
++        val output = bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: return false
++        val canvas = Canvas(output)
++        val paint = Paint().apply {
++            style = Paint.Style.STROKE
++            strokeCap = Paint.Cap.ROUND
++            strokeJoin = Paint.Join.ROUND
++            isAntiAlias = true
++        }
++        for (stroke in strokes) {
++            paint.color = stroke.color
++            paint.strokeWidth = stroke.width
++            if (stroke.points.size == 1) {
++                paint.style = Paint.Style.FILL
++                canvas.drawCircle(stroke.points.first().x, stroke.points.first().y, stroke.width / 2, paint)
++                paint.style = Paint.Style.STROKE
++                continue
++            }
++            val path = android.graphics.Path()
++            path.moveTo(stroke.points.first().x, stroke.points.first().y)
++            for (i in 1 until stroke.points.size) {
++                path.lineTo(stroke.points[i].x, stroke.points[i].y)
++            }
++            canvas.drawPath(path, paint)
++        }
++        uri.outputStream().use { out ->
++            output.compress(Bitmap.CompressFormat.JPEG, 92, out)
++        }
++        true
++    } catch (e: Exception) {
++        Timber.e(e, "Failed to save annotated image")
++        false
++    }
++}
